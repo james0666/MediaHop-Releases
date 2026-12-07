@@ -18,6 +18,10 @@
 // The folder containing media.php is automatically the media root.
 //
 // No Plex, Jellyfin, Emby, Docker, database, or transcoding is required.
+//
+// SECURITY: For private media, use HTTPS and enable authentication below
+// or protect the media directory using your web server. MediaHop login
+// protects this PHP endpoint, not direct URLs to files served by the host.
 // =================================================
 
 
@@ -153,6 +157,39 @@ function isHiddenMediaPath(
     }
 
     return false;
+}
+
+
+// Use the same file-type and folder restrictions for all three routes.
+function isAllowedMediaPath($relativePath, $allowedExtensions, $excludedFolders)
+{
+    $extension = strtolower(pathinfo($relativePath, PATHINFO_EXTENSION));
+
+    return in_array($extension, $allowedExtensions, true) &&
+           !isHiddenMediaPath($relativePath, $excludedFolders);
+}
+
+
+// Both arguments must be absolute paths. For file access, use realpath()
+// first so aliases and symlinks cannot bypass the media root or exclusions.
+function mediaRelativePathInsideRoot($basePath, $filePath)
+{
+    // On Unix a backslash is a filename character, not a directory separator.
+    // Only normalize Windows separators before checking the root boundary.
+    if (DIRECTORY_SEPARATOR === '\\')
+    {
+        $basePath = str_replace('\\', '/', $basePath);
+        $filePath = str_replace('\\', '/', $filePath);
+    }
+
+    $prefix = rtrim($basePath, '/') . '/';
+
+    if (strpos($filePath, $prefix) !== 0)
+    {
+        return null;
+    }
+
+    return substr($filePath, strlen($prefix));
 }
 
 
@@ -1370,14 +1407,13 @@ if (isset($_GET['info']))
     }
 
     $relativePath =
-        normalizeRelativePath(
-            rawurldecode(
-                $_GET['info']
-            )
-        );
+        is_string($_GET['info'])
+            ? normalizeRelativePath(rawurldecode($_GET['info']))
+            : '';
 
-    if (isHiddenMediaPath(
+    if (!isAllowedMediaPath(
             $relativePath,
+            $allowedExtensions,
             $excludedFolders))
     {
         sendJsonResponse(
@@ -1410,37 +1446,28 @@ if (isset($_GET['info']))
         );
     }
 
-    // Keep the same traversal protection used by normal streaming.
-    $basePrefix =
-        rtrim(
-            str_replace(
-                '\\',
-                '/',
-                $basePath
-            ),
-            '/'
-        ) . '/';
+    // Check the resolved path too: a symlink or alias must not expose
+    // a hidden folder, a non-media file, or a file outside the media root.
+    $resolvedRelativePath =
+        mediaRelativePathInsideRoot($basePath, $requestedPath);
 
-    $requestedNormalized =
-        str_replace(
-            '\\',
-            '/',
-            $requestedPath
-        );
-
-    if (strpos(
-            $requestedNormalized,
-            $basePrefix
-        ) !== 0)
+    if ($resolvedRelativePath === null)
     {
-        sendJsonResponse(
-            403,
-            [
-                'success' => false,
-                'message' =>
-                    'Forbidden.'
-            ]
-        );
+        sendJsonResponse(403, [
+            'success' => false,
+            'message' => 'Forbidden.'
+        ]);
+    }
+
+    if (!isAllowedMediaPath(
+            $resolvedRelativePath,
+            $allowedExtensions,
+            $excludedFolders))
+    {
+        sendJsonResponse(404, [
+            'success' => false,
+            'message' => 'Media file not found.'
+        ]);
     }
 
     $metadata =
@@ -1503,14 +1530,13 @@ if (isset($_GET['file']))
     }
 
     $relativePath =
-        normalizeRelativePath(
-            rawurldecode(
-                $_GET['file']
-            )
-        );
+        is_string($_GET['file'])
+            ? normalizeRelativePath(rawurldecode($_GET['file']))
+            : '';
 
-    if (isHiddenMediaPath(
+    if (!isAllowedMediaPath(
             $relativePath,
+            $allowedExtensions,
             $excludedFolders))
     {
         http_response_code(404);
@@ -1531,27 +1557,23 @@ if (isset($_GET['file']))
         exit('File not found.');
     }
 
-    // Stop ../ traversal outside the media root.
-    $basePrefix =
-        rtrim(
-            str_replace('\\', '/', $basePath),
-            '/'
-        ) . '/';
+    // Apply the same restrictions to the resolved file as the metadata route.
+    $resolvedRelativePath =
+        mediaRelativePathInsideRoot($basePath, $requestedPath);
 
-    $requestedNormalized =
-        str_replace(
-            '\\',
-            '/',
-            $requestedPath
-        );
-
-    if (strpos(
-            $requestedNormalized,
-            $basePrefix
-        ) !== 0)
+    if ($resolvedRelativePath === null)
     {
         http_response_code(403);
         exit('Forbidden.');
+    }
+
+    if (!isAllowedMediaPath(
+            $resolvedRelativePath,
+            $allowedExtensions,
+            $excludedFolders))
+    {
+        http_response_code(404);
+        exit('File not found.');
     }
 
     $fileSize =
@@ -1966,43 +1988,31 @@ foreach ($iterator as $file)
     if (!$file->isFile())
         continue;
 
-    $extension =
-        strtolower(
-            pathinfo(
-                $file->getFilename(),
-                PATHINFO_EXTENSION
-            )
-        );
+    // Check the listed path and the resolved target with the same policy
+    // used for streaming and metadata. Never list an outside-root symlink.
+    $listedRelativePath =
+        mediaRelativePathInsideRoot($basePath, $file->getPathname());
 
-    if (!in_array(
-            $extension,
+    if ($listedRelativePath === null ||
+        !isAllowedMediaPath(
+            $listedRelativePath,
             $allowedExtensions,
-            true))
+            $excludedFolders))
     {
         continue;
     }
 
-    $fullPath =
-        $file->getRealPath();
+    $fullPath = $file->getRealPath();
 
     if ($fullPath === false)
         continue;
 
-    $relativePath =
-        ltrim(
-            str_replace(
-                '\\',
-                '/',
-                substr(
-                    $fullPath,
-                    strlen($basePath)
-                )
-            ),
-            '/'
-        );
+    $relativePath = mediaRelativePathInsideRoot($basePath, $fullPath);
 
-    if (isHiddenMediaPath(
+    if ($relativePath === null ||
+        !isAllowedMediaPath(
             $relativePath,
+            $allowedExtensions,
             $excludedFolders))
     {
         continue;

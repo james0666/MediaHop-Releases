@@ -10,7 +10,7 @@ It lets MediaHop:
 - Handle HTTP `GET`, `HEAD`, and byte-range requests used during playback and seeking.
 - Optionally protect the MediaHop endpoint with a username/password login.
 - Optionally return media information for the selected TV file when `ffprobe` is available.
-- Hide unwanted folders from the MediaHop library without moving or deleting them.
+- Exclude unwanted folders from browsing, streaming and metadata requests without moving or deleting them.
 
 The setup is intentionally small. No Plex, Jellyfin, Emby, Docker container, database, or server-side transcoding is required.
 
@@ -132,7 +132,7 @@ It is disabled by default:
 $authEnabled = false;
 ```
 
-For a normal open server, leave it that way.
+For an intentionally open server or a trusted local test, leave it that way. For private media, enable authentication or protect the media directory through your web server, and use HTTPS.
 
 To enable MediaHop login:
 
@@ -255,9 +255,11 @@ $excludedFolders = [
 ];
 ```
 
-The `api` helper folder is also hidden from the returned media list.
+The `api` helper folder is always excluded, anywhere in the media tree (case-insensitive).
 
-Folder exclusions are intended for library organisation.
+The same exclusions apply to the library list, direct `?file=` streaming requests, and `?info=` metadata requests. Requests for excluded files return `404 Not Found`, even if someone knows the file path. Both the requested path and the resolved file target are checked.
+
+Folder exclusions are intended for library organisation and restrict access through `media.php` only.
 
 Do not use folder exclusions as your only security measure for sensitive files. Keep private documents, passwords, backups, keys, and unrelated data outside the media root.
 
@@ -329,7 +331,7 @@ $allowedExtensions = [
 ];
 ```
 
-Adding an extension only makes the file visible to MediaHop.
+The extension allowlist applies to browsing, streaming and metadata requests. Files with extensions not on the list are not listed and cannot be accessed through `?file=` or `?info=`; those requests return `404 Not Found`. Adding an extension makes that file type eligible for access through the helper.
 
 It does not add codec support or transcode the file.
 
@@ -417,7 +419,12 @@ Playback troubleshooting is primarily handled through the MediaHop Android diagn
 
 # Security
 
-The script includes path checks designed to stop requests from escaping outside the configured media root.
+The script applies the same media-access rules to the library list, `?file=` streaming and `?info=` metadata requests:
+
+- Files must have an allowed extension and must not be excluded.
+- Resolved file paths must remain inside the configured media root.
+- Both the requested/listed path and the resolved target are checked so symlinks cannot bypass folder exclusions, file-type restrictions or the media-root boundary.
+- Files outside the root are not listed. Direct requests that resolve outside the root return `403 Forbidden`; excluded or unsupported files return `404 Not Found`.
 
 For additional protection you can use:
 
@@ -433,7 +440,9 @@ Important:
 - Change all authentication placeholders before enabling MediaHop login.
 - HTTPS is strongly recommended when accessing the server over the public internet.
 
-If authentication is disabled, supported media files inside the configured root are intentionally accessible through the endpoint.
+If authentication is disabled, supported, non-excluded media files inside the configured root are intentionally accessible through the endpoint, unless your web server applies its own access controls.
+
+**Important:** MediaHop login and these path restrictions protect `media.php`, not direct URLs to media files served by your web server. If your host serves files directly, configure web-server access controls or store media outside the public document root and point `$mediaDirectory` to it. Use HTTPS for private media and do not rely on folder exclusions alone.
 
 ---
 
@@ -571,6 +580,8 @@ The file may:
 - No longer exist.
 - Have been renamed.
 - Be inside an excluded folder.
+- Have an extension not listed in `$allowedExtensions`.
+- Resolve through a symlink to an excluded or unsupported file.
 - Be inaccessible to PHP.
 
 Reload the media list and try again.
@@ -676,7 +687,7 @@ The PHP helper:
 - Optionally protects the MediaHop endpoint.
 - Applies login rate limiting.
 - Optionally returns selected-file metadata including duration.
-- Applies configured library exclusions.
+- Applies the same media-root, extension and exclusion rules to browsing, streaming and metadata.
 
 TV discovery and DLNA / UPnP control are handled by the MediaHop Android app.
 

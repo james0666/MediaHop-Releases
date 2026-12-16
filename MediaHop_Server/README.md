@@ -22,7 +22,7 @@ You need:
 
 - A web server with PHP enabled.
 - Media files stored somewhere PHP can read.
-- An HTTP or HTTPS URL that your phone can access.
+- An HTTPS URL that your phone can access.
 - MediaHop installed on your Android device.
 
 Optional:
@@ -98,7 +98,7 @@ If you enable MediaHop authentication later, opening the URL directly without a 
 
 ## 3. Use the `media.php` URL in MediaHop
 
-Use the full HTTP or HTTPS URL to the PHP file as the MediaHop server/API address.
+Use the full HTTPS URL to the PHP file as the MediaHop server/API address. HTTP server URLs are not supported in the current app.
 
 Example:
 
@@ -151,7 +151,7 @@ $authPassword = 'your_password';
 $authTokenSecret = 'your_long_random_secret';
 ```
 
-Do not leave the supplied `CHANGE_ME` placeholders in place when authentication is enabled.
+Do not leave the supplied `CHANGE_ME` placeholders in place when authentication is enabled. The helper refuses requests with `auth_not_configured` (HTTP 500) if authentication is enabled while any of the supplied placeholders remain. Choose a non-empty username, a strong unique password, and a long randomly generated token secret.
 
 When MediaHop login is enabled:
 
@@ -199,6 +199,8 @@ Rate limiting applies only to MediaHop's own `?action=login` endpoint.
 Attempts are tracked using the connecting address reported by the web server.
 
 The supplied implementation does not trust `X-Forwarded-For` by default.
+
+The limiter uses small temporary state files and file locking. If the host cannot create or lock these files, login rate limiting can fail open (normal credential checks still apply). Ensure PHP has a suitable writable temporary directory. On shared hosts or behind proxies, use additional web-server rate limiting where appropriate.
 
 ---
 
@@ -366,6 +368,7 @@ This lets the app rebuild the same folder structure rather than showing every me
 - HTTP byte-range requests.
 - `200 OK`.
 - `206 Partial Content`.
+- `416 Range Not Satisfiable` for unsatisfiable single ranges on non-empty files.
 - `Content-Range`.
 - `Content-Length`.
 - `Accept-Ranges: bytes`.
@@ -374,6 +377,8 @@ This lets the app rebuild the same folder structure rather than showing every me
 - Output-buffering cleanup for media streaming.
 
 These features are important because TVs and media players often request only part of a file when starting playback, seeking, or resuming.
+
+Single byte ranges support bounded (`bytes=0-999`), open-ended (`bytes=1000-`), and suffix (`bytes=-1000`, the last 1,000 bytes) requests. Valid ranges are limited to the file size. Unsatisfiable single ranges on non-empty files return `416` with the total file size in `Content-Range`. Malformed or unsupported multipart ranges are ignored and the full file is returned. Empty files return an empty `200 OK` response. `HEAD` returns headers without streaming the file body.
 
 The helper does not transcode media.
 
@@ -405,6 +410,8 @@ If `ffprobe` is not installed, normal MediaHop browsing and playback still work.
 
 HLS `.m3u8` files are not probed.
 
+For local media metadata, `ffprobe` is invoked with a file-only protocol allowlist (`-protocol_whitelist file`) and a shell-escaped file path. This prevents the probe from opening network protocols through references embedded in media files. It is not a filesystem sandbox. Keep the media library trusted, keep `ffprobe` updated, and run PHP with only the filesystem permissions it needs. If the probe is unavailable or fails, metadata falls back to the existing defaults and file size where available.
+
 ---
 
 # Stream Diagnostics
@@ -422,6 +429,7 @@ Playback troubleshooting is primarily handled through the MediaHop Android diagn
 The script applies the same media-access rules to the library list, `?file=` streaming and `?info=` metadata requests:
 
 - Files must have an allowed extension and must not be excluded.
+- Empty or malformed paths containing NUL bytes are rejected before filesystem resolution. Array-valued file and metadata parameters are rejected.
 - Resolved file paths must remain inside the configured media root.
 - Both the requested/listed path and the resolved target are checked so symlinks cannot bypass folder exclusions, file-type restrictions or the media-root boundary.
 - Files outside the root are not listed. Direct requests that resolve outside the root return `403 Forbidden`; excluded or unsupported files return `404 Not Found`.
@@ -438,11 +446,16 @@ Important:
 - Keep sensitive files outside the media root.
 - Do not publish real usernames, passwords, or token secrets in a public repository.
 - Change all authentication placeholders before enabling MediaHop login.
-- HTTPS is strongly recommended when accessing the server over the public internet.
+- Use HTTPS for the MediaHop server/API connection.
+- Treat session tokens as credentials. Because protected media URLs can contain tokens in the query string, restrict access to web-server, reverse-proxy and other request logs, and redact tokens where possible. Do not publicly share protected URLs or logs containing them.
+- Keep PHP and optional `ffprobe` installations updated. Give the web-server process only the permissions it needs.
+- Keep backups of configured PHP files outside the public document root. Do not publish private configuration, original test copies, or regression-test fixtures alongside the live endpoint.
 
 If authentication is disabled, supported, non-excluded media files inside the configured root are intentionally accessible through the endpoint, unless your web server applies its own access controls.
 
 **Important:** MediaHop login and these path restrictions protect `media.php`, not direct URLs to media files served by your web server. If your host serves files directly, configure web-server access controls or store media outside the public document root and point `$mediaDirectory` to it. Use HTTPS for private media and do not rely on folder exclusions alone.
+
+These safeguards reduce exposure through the MediaHop endpoint; they are not a guarantee against every vulnerability and do not replace secure hosting configuration. When replacing a configured `media.php`, preserve your existing media root, exclusions, authentication settings, token secret and web-server protection. The public template defaults to authentication disabled; do not overwrite a private server's settings with those defaults.
 
 ---
 
@@ -493,6 +506,12 @@ Make sure:
 - You configured the username/password/token secret in `media.php`.
 - You entered the same username/password in MediaHop.
 - You are using the correct server URL.
+
+---
+
+## `auth_not_configured`
+
+MediaHop authentication is enabled but at least one supplied credential placeholder has not been replaced. Configure your username, password and token secret in `media.php`, then try again.
 
 ---
 
@@ -588,6 +607,12 @@ Reload the media list and try again.
 
 ---
 
+## `416 Range Not Satisfiable`
+
+The requested single byte range cannot be served for the current non-empty file. Reload the media list and try playback or seeking again. If the issue persists, check whether a proxy is changing Range headers or whether the file has changed since playback started.
+
+---
+
 ## TV metadata is empty
 
 That is not necessarily an error.
@@ -603,7 +628,7 @@ If it is unavailable, MediaHop can still browse and play media normally.
 For the first setup:
 
 1. Put one small H.264/AAC MP4 file in the same folder as `media.php`.
-2. Leave `$authEnabled = false`.
+2. Leave `$authEnabled = false` only in a trusted local or otherwise access-controlled test environment.
 3. Open `media.php` in a browser.
 4. Confirm the MP4 appears in the JSON list.
 5. Enter the `media.php` URL in MediaHop.
@@ -612,7 +637,7 @@ For the first setup:
 
 Once that works, add the rest of your library.
 
-If you want authentication, enable it only after the basic server is working.
+If you want MediaHop authentication, configure and test it after the basic server is working in that controlled environment. Do not expose private media publicly while testing without authentication.
 
 That makes it much easier to tell whether a problem is caused by:
 

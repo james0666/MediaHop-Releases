@@ -28,11 +28,11 @@ MediaHop does not require Plex, Jellyfin, Emby, Docker, a database or server-sid
 
 ### Why MediaHop Exists
 
-MediaHop began with a simple idea: playing media from a remote server on a television shouldn't require a complicated media-server setup.
+MediaHop started with an existing remote server, an Android phone and a television. The media was already there; what was missing was a convenient way to browse it and play it on either device.
 
-Over time, that idea developed into an Android media player focused on straightforward playback, switching between devices and watching media without unnecessary interruptions.
+Rather than setting up another server or maintaining a separate media library, MediaHop was developed to work with the existing files and folder structure.
 
-MediaHop remains deliberately lightweight, with development guided by real-world use, reliability and compatibility.
+It offers a different approach for people who value simplicity and playback over artwork and extensive library presentation.
 
 ## What MediaHop Does
 
